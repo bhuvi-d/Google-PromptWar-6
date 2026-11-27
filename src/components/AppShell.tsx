@@ -38,6 +38,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#F0F4F1] text-[#1A2320]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[#1A5C40] focus:text-white focus:text-sm focus:font-medium"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-[#D4E0D7]">
         <div className="px-6 py-5 border-b border-[#D4E0D7]">
@@ -167,7 +173,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6">{children}</main>
+        <main id="main-content" className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6">
+          {children}
+        </main>
       </div>
 
       {/* Mobile Bottom Navigation */}

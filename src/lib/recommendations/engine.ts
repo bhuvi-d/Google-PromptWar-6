@@ -19,7 +19,7 @@ function formatHourRange(hour: number): string {
 }
 
 /**
- * Finds the hour in the next 16 hours with the lowest modeled PM2.5.
+ * Finds the hour in the next 24 hours with the lowest modeled PM2.5.
  * Returns null if forecast data is missing.
  */
 export function findCleanestUpcomingHour(
@@ -43,6 +43,9 @@ export function findCleanestUpcomingHour(
   return best;
 }
 
+/**
+ * Finds the forecast point matching a specific local hour within the next 24 hours.
+ */
 export function findHourForecast(
   hourly: HourlyAirQualityPoint[],
   currentTimeIso: string,
@@ -51,6 +54,167 @@ export function findHourForecast(
   const startIdx = Math.max(0, findCurrentHourIndex(hourly, currentTimeIso));
   const slice = hourly.slice(startIdx, startIdx + 24);
   return slice.find((pt) => parseHour(pt.hourLabel) === targetHour) ?? null;
+}
+
+function buildExerciseRecommendation(
+  data: AirQualityData,
+  profile: UserProfile,
+  vulnerable: boolean,
+  isWorkingOutside: boolean,
+  workStartH: number,
+  workEndH: number
+): Recommendation | null {
+  const duration = profile.routine.outdoorExerciseDurationMinutes;
+  if (duration <= 0) return null;
+
+  const exHour = parseHour(profile.routine.outdoorExerciseTime);
+  const exForecast = findHourForecast(data.hourly, data.current.time, exHour);
+  const exPm25 = exForecast?.pm2_5 ?? data.current.pm2_5;
+  if (exPm25 === null || !(exPm25 > 45 || (vulnerable && exPm25 > 30))) {
+    return null;
+  }
+
+  const cleanerExHour = findCleanestUpcomingHour(data.hourly, data.current.time, (hr) => {
+    if (hr < 6 || hr > 21) return false;
+    if (isWorkingOutside && hr >= workStartH && hr < workEndH) return false;
+    return true;
+  });
+
+  const canShiftToCleaner =
+    cleanerExHour &&
+    cleanerExHour.pm2_5 !== null &&
+    cleanerExHour.pm2_5 < exPm25 * 0.75 &&
+    cleanerExHour.pm2_5 <= 55;
+
+  if (canShiftToCleaner && cleanerExHour) {
+    const saved = Math.round((exPm25 - (cleanerExHour.pm2_5 ?? exPm25)) * (duration / 60));
+    return {
+      id: 'schedule-shift-exercise',
+      category: 'exercise',
+      title: `Shift outdoor exercise to ${cleanerExHour.hourLabel}`,
+      what: `Move your ${duration}-minute outdoor session from ${profile.routine.outdoorExerciseTime} to around ${cleanerExHour.hourLabel}.`,
+      when: `Around ${cleanerExHour.hourLabel} (outside your ${profile.routine.workStartTime}–${profile.routine.workEndTime} block)`,
+      why: `Modeled PM2.5 around ${profile.routine.outdoorExerciseTime} is ~${Math.round(exPm25)} µg/m³, compared to ~${Math.round(cleanerExHour.pm2_5 ?? 0)} µg/m³ at ${cleanerExHour.hourLabel}.`,
+      expectedBenefit: `Moves ${duration} minutes of deeper-breathing activity to a comparatively lower-pollution window.`,
+      difficultyOrCost: 'Free',
+      alternative:
+        'If your schedule does not allow shifting, switch to a 25–30 minute indoor stretching or bodyweight routine.',
+      priority: 'high',
+      outdoorMinutesShifted: duration,
+      estimatedProxySaved: Math.max(0, saved),
+    };
+  }
+
+  const indoorOption =
+    profile.preferences.indoorAlternatives[0]?.replace(/_/g, ' ') ||
+    'indoor stretching or bodyweight workout';
+
+  return {
+    id: 'schedule-indoor-exercise',
+    category: 'exercise',
+    title: 'Move today’s workout indoors',
+    what: `Replace your ${duration}-minute outdoor exercise at ${profile.routine.outdoorExerciseTime} with ${indoorOption}.`,
+    when: profile.routine.outdoorExerciseTime,
+    why: `Modeled PM2.5 is elevated (~${Math.round(exPm25)} µg/m³) and no substantially cleaner outdoor window is forecast during your free hours.`,
+    expectedBenefit: `Avoids ${duration} minutes of elevated outdoor exertion and deeper particle inhalation.`,
+    difficultyOrCost: 'Free',
+    alternative:
+      'If you must step out, keep it to a gentle 10–15 minute walk away from busy roads.',
+    priority: 'high',
+    outdoorMinutesShifted: duration,
+    estimatedProxySaved: Math.round(exPm25 * (duration / 60)),
+  };
+}
+
+function buildCommuteRecommendation(
+  data: AirQualityData,
+  profile: UserProfile,
+  vulnerable: boolean,
+  isHighOrElevated: boolean,
+  workStartH: number
+): Recommendation | null {
+  if (
+    profile.routine.commuteType === 'none' ||
+    profile.routine.commuteDurationMinutes <= 0 ||
+    profile.lifestyle === 'work_from_home'
+  ) {
+    return null;
+  }
+
+  const commuteForecast = findHourForecast(data.hourly, data.current.time, workStartH);
+  const commutePm25 = commuteForecast?.pm2_5 ?? data.current.pm2_5;
+  if (commutePm25 === null || !(commutePm25 > 35 || vulnerable)) {
+    return null;
+  }
+
+  const isActiveOpenCommute =
+    profile.routine.commuteType === 'walk' ||
+    profile.routine.commuteType === 'bicycle_two_wheeler';
+
+  return {
+    id: 'commute-exposure-reduction',
+    category: 'commute',
+    title: isActiveOpenCommute
+      ? 'Reduce direct roadside exposure on your commute'
+      : 'Protect your commute during peak traffic hours',
+    what: isActiveOpenCommute
+      ? `Use enclosed public transit or a side-street route instead of walking/cycling along main arterial roads for your ${profile.routine.commuteDurationMinutes}-minute commute.`
+      : `Wait in a sheltered spot away from idling buses/traffic and keep car/cab ventilation on recirculate mode during your ${profile.routine.commuteDurationMinutes}-minute trip.`,
+    when: `Morning (${profile.routine.workStartTime}) & evening (${profile.routine.workEndTime}) commute`,
+    why: `Modeled PM2.5 near your morning commute is ~${Math.round(commutePm25)} µg/m³; roadside exhaust concentrates fine particles close to traffic lanes.`,
+    expectedBenefit:
+      'Lowers direct exposure to concentrated tailpipe and road-dust plumes during daily transit.',
+    difficultyOrCost: isActiveOpenCommute ? 'Low cost' : 'Free',
+    alternative:
+      'If walking or cycling is unavoidable, wear a well-fitting N95/KN95 respirator and choose quieter residential streets.',
+    priority: isHighOrElevated ? 'high' : 'medium',
+    outdoorMinutesShifted: isActiveOpenCommute
+      ? Math.round(profile.routine.commuteDurationMinutes * 0.5)
+      : 0,
+  };
+}
+
+function buildVentilationRecommendation(
+  data: AirQualityData,
+  profile: UserProfile
+): Recommendation | null {
+  const cleanestWindow = findCleanestUpcomingHour(
+    data.hourly,
+    data.current.time,
+    (hr) => hr >= 7 && hr <= 21
+  );
+  if (!cleanestWindow || cleanestWindow.pm2_5 === null) return null;
+
+  const windowHr = parseHour(cleanestWindow.hourLabel);
+  if (cleanestWindow.pm2_5 <= 45) {
+    return {
+      id: 'ventilation-brief-window',
+      category: 'ventilation',
+      title: `Brief ventilation window around ${formatHourRange(windowHr)}`,
+      what: `Open windows on the non-road-facing side for 10–15 minutes around ${cleanestWindow.hourLabel} to refresh stale indoor air, then close them.`,
+      when: formatHourRange(windowHr),
+      why: `Forecast data shows ${cleanestWindow.hourLabel} is the comparatively lowest PM2.5 period (~${Math.round(cleanestWindow.pm2_5)} µg/m³) in the next 24 hours.`,
+      expectedBenefit: 'Refreshes indoor CO₂ and cooking buildup during the cleanest predicted outdoor window.',
+      difficultyOrCost: 'Free',
+      alternative: profile.home.windowsFaceBusyRoad
+        ? 'Keep road-facing windows sealed and only crack an interior-courtyard or rear window briefly.'
+        : 'Use kitchen/bath exhaust fans briefly instead if outdoor haze is visibly thick.',
+      priority: 'medium',
+    };
+  }
+
+  return {
+    id: 'ventilation-keep-closed',
+    category: 'ventilation',
+    title: 'Keep windows closed today',
+    what: 'Keep exterior windows and doors closed—especially road-facing ones—and seal obvious under-door gaps with a rolled towel.',
+    when: 'All day (no low-pollution outdoor window forecast)',
+    why: `Even the cleanest upcoming daytime hour (${cleanestWindow.hourLabel}) is modeled at ~${Math.round(cleanestWindow.pm2_5)} µg/m³ PM2.5, so opening windows would likely bring more particles inside.`,
+    expectedBenefit: 'Slows outdoor winter smog infiltration into living and sleeping spaces.',
+    difficultyOrCost: 'Free',
+    alternative: 'Run an exhaust fan briefly only while actively cooking with lids on.',
+    priority: 'high',
+  };
 }
 
 /**
@@ -75,110 +239,25 @@ export function generateDailyRecommendations(
   const isWorkingOutside =
     profile.lifestyle === 'working_professional' || profile.lifestyle === 'student';
 
-  // 1. Outdoor Exercise Rule
-  if (profile.routine.outdoorExerciseDurationMinutes > 0) {
-    const exHour = parseHour(profile.routine.outdoorExerciseTime);
-    const exForecast = findHourForecast(data.hourly, data.current.time, exHour);
-    const exPm25 = exForecast?.pm2_5 ?? pm25;
+  const exerciseRec = buildExerciseRecommendation(
+    data,
+    profile,
+    vulnerable,
+    isWorkingOutside,
+    workStartH,
+    workEndH
+  );
+  if (exerciseRec) recs.push(exerciseRec);
 
-    // Look for a cleaner hour outside work hours (if working outside)
-    const cleanerExHour = findCleanestUpcomingHour(data.hourly, data.current.time, (hr) => {
-      if (hr < 6 || hr > 21) return false;
-      if (isWorkingOutside && hr >= workStartH && hr < workEndH) return false;
-      return true;
-    });
+  const commuteRec = buildCommuteRecommendation(
+    data,
+    profile,
+    vulnerable,
+    isHighOrElevated,
+    workStartH
+  );
+  if (commuteRec) recs.push(commuteRec);
 
-    if (exPm25 !== null && (exPm25 > 45 || (vulnerable && exPm25 > 30))) {
-      const canShiftToCleaner =
-        cleanerExHour &&
-        cleanerExHour.pm2_5 !== null &&
-        cleanerExHour.pm2_5 < exPm25 * 0.75 &&
-        cleanerExHour.pm2_5 <= 55;
-
-      if (canShiftToCleaner && cleanerExHour) {
-        const saved = Math.round(
-          (exPm25 - (cleanerExHour.pm2_5 ?? exPm25)) *
-            (profile.routine.outdoorExerciseDurationMinutes / 60)
-        );
-        recs.push({
-          id: 'schedule-shift-exercise',
-          category: 'exercise',
-          title: `Shift outdoor exercise to ${cleanerExHour.hourLabel}`,
-          what: `Move your ${profile.routine.outdoorExerciseDurationMinutes}-minute outdoor session from ${profile.routine.outdoorExerciseTime} to around ${cleanerExHour.hourLabel}.`,
-          when: `Around ${cleanerExHour.hourLabel} (outside your ${profile.routine.workStartTime}–${profile.routine.workEndTime} block)`,
-          why: `Modeled PM2.5 around ${profile.routine.outdoorExerciseTime} is ~${Math.round(exPm25)} µg/m³, compared to ~${Math.round(cleanerExHour.pm2_5 ?? 0)} µg/m³ at ${cleanerExHour.hourLabel}.`,
-          expectedBenefit: `Moves ${profile.routine.outdoorExerciseDurationMinutes} minutes of deeper-breathing activity to a comparatively lower-pollution window.`,
-          difficultyOrCost: 'Free',
-          alternative:
-            'If your schedule does not allow shifting, switch to a 25–30 minute indoor stretching or bodyweight routine.',
-          priority: 'high',
-          outdoorMinutesShifted: profile.routine.outdoorExerciseDurationMinutes,
-          estimatedProxySaved: Math.max(0, saved),
-        });
-      } else {
-        const indoorOption =
-          profile.preferences.indoorAlternatives[0]?.replace(/_/g, ' ') ||
-          'indoor stretching or bodyweight workout';
-        recs.push({
-          id: 'schedule-indoor-exercise',
-          category: 'exercise',
-          title: 'Move today’s workout indoors',
-          what: `Replace your ${profile.routine.outdoorExerciseDurationMinutes}-minute outdoor exercise at ${profile.routine.outdoorExerciseTime} with ${indoorOption}.`,
-          when: profile.routine.outdoorExerciseTime,
-          why: `Modeled PM2.5 is elevated (~${Math.round(exPm25)} µg/m³) and no substantially cleaner outdoor window is forecast during your free hours.`,
-          expectedBenefit: `Avoids ${profile.routine.outdoorExerciseDurationMinutes} minutes of elevated outdoor exertion and deeper particle inhalation.`,
-          difficultyOrCost: 'Free',
-          alternative:
-            'If you must step out, keep it to a gentle 10–15 minute walk away from busy roads.',
-          priority: 'high',
-          outdoorMinutesShifted: profile.routine.outdoorExerciseDurationMinutes,
-          estimatedProxySaved: Math.round(
-            exPm25 * (profile.routine.outdoorExerciseDurationMinutes / 60)
-          ),
-        });
-      }
-    }
-  }
-
-  // 2. Commute Rule (only if user actually commutes)
-  if (
-    profile.routine.commuteType !== 'none' &&
-    profile.routine.commuteDurationMinutes > 0 &&
-    profile.lifestyle !== 'work_from_home'
-  ) {
-    const commuteForecast = findHourForecast(data.hourly, data.current.time, workStartH);
-    const commutePm25 = commuteForecast?.pm2_5 ?? pm25;
-
-    if (commutePm25 !== null && (commutePm25 > 35 || vulnerable)) {
-      const isActiveOpenCommute =
-        profile.routine.commuteType === 'walk' ||
-        profile.routine.commuteType === 'bicycle_two_wheeler';
-
-      recs.push({
-        id: 'commute-exposure-reduction',
-        category: 'commute',
-        title: isActiveOpenCommute
-          ? 'Reduce direct roadside exposure on your commute'
-          : 'Protect your commute during peak traffic hours',
-        what: isActiveOpenCommute
-          ? `Use enclosed public transit or a side-street route instead of walking/cycling along main arterial roads for your ${profile.routine.commuteDurationMinutes}-minute commute.`
-          : `Wait in a sheltered spot away from idling buses/traffic and keep car/cab ventilation on recirculate mode during your ${profile.routine.commuteDurationMinutes}-minute trip.`,
-        when: `Morning (${profile.routine.workStartTime}) & evening (${profile.routine.workEndTime}) commute`,
-        why: `Modeled PM2.5 near your morning commute is ~${Math.round(commutePm25)} µg/m³; roadside exhaust concentrates fine particles close to traffic lanes.`,
-        expectedBenefit:
-          'Lowers direct exposure to concentrated tailpipe and road-dust plumes during daily transit.',
-        difficultyOrCost: isActiveOpenCommute ? 'Low cost' : 'Free',
-        alternative:
-          'If walking or cycling is unavoidable, wear a well-fitting N95/KN95 respirator and choose quieter residential streets.',
-        priority: isHighOrElevated ? 'high' : 'medium',
-        outdoorMinutesShifted: isActiveOpenCommute
-          ? Math.round(profile.routine.commuteDurationMinutes * 0.5)
-          : 0,
-      });
-    }
-  }
-
-  // 3. Children / Elderly / Sensitive Household Rule
   if (vulnerable && pm25 !== null && pm25 > 25) {
     recs.push({
       id: 'household-vulnerable-precaution',
@@ -196,7 +275,6 @@ export function generateDailyRecommendations(
     });
   }
 
-  // 4. Errands Rule
   if (profile.routine.regularOutdoorErrands && isHighOrElevated) {
     const cleanerErrand = findCleanestUpcomingHour(data.hourly, data.current.time, (hr) => {
       if (hr < 8 || hr > 20) return false;
@@ -221,54 +299,100 @@ export function generateDailyRecommendations(
     });
   }
 
-  // 5. Forecast-driven Ventilation Rule (never based on time of day alone)
-  const cleanestWindow = findCleanestUpcomingHour(
-    data.hourly,
-    data.current.time,
-    (hr) => hr >= 7 && hr <= 21
-  );
-
-  if (cleanestWindow && cleanestWindow.pm2_5 !== null) {
-    const windowHr = parseHour(cleanestWindow.hourLabel);
-    if (cleanestWindow.pm2_5 <= 45) {
-      recs.push({
-        id: 'ventilation-brief-window',
-        category: 'ventilation',
-        title: `Brief ventilation window around ${formatHourRange(windowHr)}`,
-        what: `Open windows on the non-road-facing side for 10–15 minutes around ${cleanestWindow.hourLabel} to refresh stale indoor air, then close them.`,
-        when: formatHourRange(windowHr),
-        why: `Forecast data shows ${cleanestWindow.hourLabel} is the comparatively lowest PM2.5 period (~${Math.round(cleanestWindow.pm2_5)} µg/m³) in the next 24 hours.`,
-        expectedBenefit: 'Refreshes indoor CO₂ and cooking buildup during the cleanest predicted outdoor window.',
-        difficultyOrCost: 'Free',
-        alternative: profile.home.windowsFaceBusyRoad
-          ? 'Keep road-facing windows sealed and only crack an interior-courtyard or rear window briefly.'
-          : 'Use kitchen/bath exhaust fans briefly instead if outdoor haze is visibly thick.',
-        priority: 'medium',
-      });
-    } else {
-      recs.push({
-        id: 'ventilation-keep-closed',
-        category: 'ventilation',
-        title: 'Keep windows closed today',
-        what: 'Keep exterior windows and doors closed—especially road-facing ones—and seal obvious under-door gaps with a rolled towel.',
-        when: 'All day (no low-pollution outdoor window forecast)',
-        why: `Even the cleanest upcoming daytime hour (${cleanestWindow.hourLabel}) is modeled at ~${Math.round(cleanestWindow.pm2_5)} µg/m³ PM2.5, so opening windows would likely bring more particles inside.`,
-        expectedBenefit: 'Slows outdoor winter smog infiltration into living and sleeping spaces.',
-        difficultyOrCost: 'Free',
-        alternative: 'Run an exhaust fan briefly only while actively cooking with lids on.',
-        priority: 'high',
-      });
-    }
-  }
+  const ventilationRec = buildVentilationRecommendation(data, profile);
+  if (ventilationRec) recs.push(ventilationRec);
 
   return recs;
+}
+
+function buildCookingRecommendation(profile: UserProfile): Recommendation {
+  if (profile.home.hasExhaustVentilation) {
+    const highSmoke =
+      profile.home.cookingFuelOrHabit === 'high_smoke_frying' ||
+      profile.home.cookingFuelOrHabit === 'solid_fuel';
+    return {
+      id: 'indoor-cooking-exhaust',
+      category: 'cooking',
+      title: 'Run outdoor-vented exhaust & cover pots while cooking',
+      what: 'Turn on your kitchen exhaust fan before heating oil, use pot lids, and avoid high-smoke charring or deep-frying today.',
+      when: 'During meal preparation',
+      why: highSmoke
+        ? 'High-smoke cooking and solid fuels release concentrated fine particles indoors that linger when windows stay closed.'
+        : 'Cooking aerosols and gas combustion are major indoor PM2.5 sources when outdoor smog keeps windows shut.',
+      expectedBenefit: 'Captures cooking particles at the source before they spread to bedrooms.',
+      difficultyOrCost: 'Free',
+      alternative: 'Use boiling, steaming, or pressure-cooking methods that generate minimal smoke.',
+      priority: 'high',
+      indoorSourceReduced: true,
+    };
+  }
+
+  return {
+    id: 'indoor-cooking-low-smoke',
+    category: 'cooking',
+    title: 'Favor low-smoke cooking methods with lids on',
+    what: 'Since you do not have an outdoor-vented exhaust fan, cover pans with lids and prefer steaming, boiling, or pressure cooking.',
+    when: 'During meal preparation',
+    why: 'Without exhaust ventilation, indoor cooking smoke accumulates rapidly on high-smog days.',
+    expectedBenefit: 'Minimizes indoor particle spikes without needing new appliances.',
+    difficultyOrCost: 'Free',
+    alternative: 'If frying is necessary, keep a nearby rear window slightly ajar for 10 minutes if outdoor PM2.5 is not severe.',
+    priority: 'high',
+    indoorSourceReduced: true,
+  };
+}
+
+function buildBudgetUpgradeRecommendation(profile: UserProfile): Recommendation {
+  if (profile.home.hasAirPurifier) {
+    return {
+      id: 'indoor-purifier-placement',
+      category: 'budget_upgrade',
+      title: 'Run your air purifier in the occupied bedroom with doors shut',
+      what: 'Keep your existing air purifier on medium/auto in the room where household members spend the most hours (especially sleeping), with doors and windows closed.',
+      when: 'Evening through morning',
+      why: 'Running a purifier in a closed room maximizes air exchanges per hour compared to an open apartment.',
+      expectedBenefit: 'Gets the most particle-capture efficiency from equipment you already own.',
+      difficultyOrCost: 'Free',
+      alternative: 'Check the pre-filter weekly and gently vacuum or rinse it (if washable) to maintain airflow.',
+      priority: 'medium',
+    };
+  }
+
+  if (profile.preferences.budgetLevel === 'zero_cost') {
+    return {
+      id: 'indoor-budget-zero-cost',
+      category: 'budget_upgrade',
+      title: 'Create one "cleaner-air" sleeping room using zero-cost steps',
+      what: 'Concentrate your family’s evening time in one interior bedroom with closed doors, damp-mopped floors, and zero indoor smoke.',
+      when: 'Evening and overnight',
+      why: 'Without an air purifier, isolating one low-leakage room keeps sleeping air noticeably calmer than open living areas.',
+      expectedBenefit: 'Uses a zero-cost spatial strategy to protect overnight rest.',
+      difficultyOrCost: 'Free',
+      alternative: 'When budget allows (~$15–$25), weather-stripping tape on bedroom doors/windows is a high-value first step.',
+      priority: 'medium',
+    };
+  }
+
+  return {
+    id: 'indoor-budget-diy-safety',
+    category: 'budget_upgrade',
+    title: 'Low-cost filtration & weather-stripping options',
+    what: 'Seal bedroom window gaps with foam weather-stripping (~$5–$10). If considering a DIY box-fan + MERV-13 filter setup, use only a modern UL-listed fan with intact thermal fuse and never block motor vents.',
+    when: 'Weekend home prep',
+    why: 'Targeted sealing reduces infiltration; properly built MERV-13 box-fan filters can capture particulates at a fraction of commercial purifier cost.',
+    expectedBenefit: 'Offers a budget-conscious way to reduce indoor suspended particles.',
+    difficultyOrCost: 'Low cost',
+    alternative:
+      'Safety note: Never modify electrical wiring, tape over fan motor housing, or leave a DIY fan unattended overnight. If budget permits, a certified True HEPA purifier sized for one bedroom is the simplest option.',
+    priority: 'medium',
+  };
 }
 
 /**
  * Generates personalized "Indoor Air Rescue" recommendations across all 5 categories.
  */
 export function generateIndoorRescueRecommendations(
-  data: AirQualityData,
+  _data: AirQualityData,
   interpretation: AirQualityInterpretation,
   profile: UserProfile
 ): Recommendation[] {
@@ -278,7 +402,6 @@ export function generateIndoorRescueRecommendations(
     interpretation.level === 'high' ||
     interpretation.level === 'very_high';
 
-  // 1. Particle reduction (Free)
   recs.push({
     id: 'indoor-damp-cleaning',
     category: 'indoor_particle',
@@ -293,42 +416,8 @@ export function generateIndoorRescueRecommendations(
     indoorSourceReduced: true,
   });
 
-  // 2. Cooking
-  if (profile.home.hasExhaustVentilation) {
-    recs.push({
-      id: 'indoor-cooking-exhaust',
-      category: 'cooking',
-      title: 'Run outdoor-vented exhaust & cover pots while cooking',
-      what: 'Turn on your kitchen exhaust fan before heating oil, use pot lids, and avoid high-smoke charring or deep-frying today.',
-      when: 'During meal preparation',
-      why:
-        profile.home.cookingFuelOrHabit === 'high_smoke_frying' ||
-        profile.home.cookingFuelOrHabit === 'solid_fuel'
-          ? 'High-smoke cooking and solid fuels release concentrated fine particles indoors that linger when windows stay closed.'
-          : 'Cooking aerosols and gas combustion are major indoor PM2.5 sources when outdoor smog keeps windows shut.',
-      expectedBenefit: 'Captures cooking particles at the source before they spread to bedrooms.',
-      difficultyOrCost: 'Free',
-      alternative: 'Use boiling, steaming, or pressure-cooking methods that generate minimal smoke.',
-      priority: 'high',
-      indoorSourceReduced: true,
-    });
-  } else {
-    recs.push({
-      id: 'indoor-cooking-low-smoke',
-      category: 'cooking',
-      title: 'Favor low-smoke cooking methods with lids on',
-      what: 'Since you do not have an outdoor-vented exhaust fan, cover pans with lids and prefer steaming, boiling, or pressure cooking.',
-      when: 'During meal preparation',
-      why: 'Without exhaust ventilation, indoor cooking smoke accumulates rapidly on high-smog days.',
-      expectedBenefit: 'Minimizes indoor particle spikes without needing new appliances.',
-      difficultyOrCost: 'Free',
-      alternative: 'If frying is necessary, keep a nearby rear window slightly ajar for 10 minutes if outdoor PM2.5 is not severe.',
-      priority: 'high',
-      indoorSourceReduced: true,
-    });
-  }
+  recs.push(buildCookingRecommendation(profile));
 
-  // 3. Smoke and fragrance
   const activeSmokeSources = profile.home.indoorSmokeSources.filter((s) => s !== 'none');
   if (activeSmokeSources.length > 0 || isPolluted) {
     const sourceText =
@@ -351,7 +440,6 @@ export function generateIndoorRescueRecommendations(
     });
   }
 
-  // 4. Road-facing windows / sealing
   if (profile.home.windowsFaceBusyRoad) {
     recs.push({
       id: 'indoor-seal-road-windows',
@@ -367,50 +455,7 @@ export function generateIndoorRescueRecommendations(
     });
   }
 
-  // 5. Budget-aware filtration / upgrade options
-  if (!profile.home.hasAirPurifier) {
-    if (profile.preferences.budgetLevel === 'zero_cost') {
-      recs.push({
-        id: 'indoor-budget-zero-cost',
-        category: 'budget_upgrade',
-        title: 'Create one "cleaner-air" sleeping room using zero-cost steps',
-        what: 'Concentrate your family’s evening time in one interior bedroom with closed doors, damp-mopped floors, and zero indoor smoke.',
-        when: 'Evening and overnight',
-        why: 'Without an air purifier, isolating one low-leakage room keeps sleeping air noticeably calmer than open living areas.',
-        expectedBenefit: 'Uses a zero-cost spatial strategy to protect overnight rest.',
-        difficultyOrCost: 'Free',
-        alternative: 'When budget allows (~$15–$25), weather-stripping tape on bedroom doors/windows is a high-value first step.',
-        priority: 'medium',
-      });
-    } else {
-      recs.push({
-        id: 'indoor-budget-diy-safety',
-        category: 'budget_upgrade',
-        title: 'Low-cost filtration & weather-stripping options',
-        what: 'Seal bedroom window gaps with foam weather-stripping (~$5–$10). If considering a DIY box-fan + MERV-13 filter setup, use only a modern UL-listed fan with intact thermal fuse and never block motor vents.',
-        when: 'Weekend home prep',
-        why: 'Targeted sealing reduces infiltration; properly built MERV-13 box-fan filters can capture particulates at a fraction of commercial purifier cost.',
-        expectedBenefit: 'Offers a budget-conscious way to reduce indoor suspended particles.',
-        difficultyOrCost: 'Low cost',
-        alternative:
-          'Safety note: Never modify electrical wiring, tape over fan motor housing, or leave a DIY fan unattended overnight. If budget permits, a certified True HEPA purifier sized for one bedroom is the simplest option.',
-        priority: 'medium',
-      });
-    }
-  } else {
-    recs.push({
-      id: 'indoor-purifier-placement',
-      category: 'budget_upgrade',
-      title: 'Run your air purifier in the occupied bedroom with doors shut',
-      what: 'Keep your existing air purifier on medium/auto in the room where household members spend the most hours (especially sleeping), with doors and windows closed.',
-      when: 'Evening through morning',
-      why: 'Running a purifier in a closed room maximizes air exchanges per hour compared to an open apartment.',
-      expectedBenefit: 'Gets the most particle-capture efficiency from equipment you already own.',
-      difficultyOrCost: 'Free',
-      alternative: 'Check the pre-filter weekly and gently vacuum or rinse it (if washable) to maintain airflow.',
-      priority: 'medium',
-    });
-  }
+  recs.push(buildBudgetUpgradeRecommendation(profile));
 
   return recs;
 }

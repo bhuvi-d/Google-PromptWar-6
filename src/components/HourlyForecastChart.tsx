@@ -73,11 +73,12 @@ export function HourlyForecastChart({ data, hoursToShow = 24 }: HourlyForecastCh
             <button
               key={key}
               type="button"
+              aria-pressed={metric === key}
               onClick={() => setMetric(key)}
               className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
                 metric === key
-                  ? 'bg-[#245C48] text-white'
-                  : 'text-[#535E57] hover:text-[#252B27]'
+                  ? 'bg-[#1A5C40] text-white'
+                  : 'text-[#3D5048] hover:text-[#1A2320]'
               }`}
             >
               {label}

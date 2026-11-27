@@ -39,11 +39,12 @@ export function BestTimePlanner({ data }: { data: AirQualityData }) {
           <button
             key={act.id}
             type="button"
+            aria-pressed={selected === act.id}
             onClick={() => setSelected(act.id)}
             className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
               selected === act.id
-                ? 'bg-[#245C48] text-white border-[#245C48]'
-                : 'bg-[#F7F8F5] text-[#535E57] border-[#E3E8E3] hover:border-[#245C48]'
+                ? 'bg-[#1A5C40] text-white border-[#1A5C40]'
+                : 'bg-[#F0F4F1] text-[#3D5048] border-[#D4E0D7] hover:border-[#1A5C40]'
             }`}
           >
             {act.label}

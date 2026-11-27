@@ -11,6 +11,8 @@ import {
   normalizeOpenMeteoResponse,
 } from '../src/lib/air-quality/open-meteo';
 import {
+  findCleanestUpcomingHour,
+  findHourForecast,
   generateDailyRecommendations,
   generateIndoorRescueRecommendations,
 } from '../src/lib/recommendations/engine';
@@ -20,11 +22,12 @@ import {
 } from '../src/lib/simulator/exposure';
 import { planBestTimeTo } from '../src/lib/forecast/best-time';
 import {
+  assembleAssistantContext,
   generateAiResponse,
   generateDeterministicFallbackReply,
 } from '../src/lib/ai/assistant';
 import { createDefaultProfile } from '../src/lib/profile/defaults';
-import { AirQualityData, HourlyAirQualityPoint } from '../src/types/airwise';
+import { AirQualityData, HourlyAirQualityPoint, UserProfileSchema } from '../src/types/airwise';
 
 function makeHourlySeries(pm25Values: (number | null)[]): HourlyAirQualityPoint[] {
   return pm25Values.map((pm25, i) => {
@@ -276,5 +279,62 @@ describe('Best Time To Planner & AI Fallback', () => {
 
     if (prevGemini) process.env.GEMINI_API_KEY = prevGemini;
     if (prevOpenAi) process.env.OPENAI_API_KEY = prevOpenAi;
+  });
+
+  it('finds cleanest upcoming hour, matches target hour, and plans favorable ventilation', () => {
+    const values = Array.from({ length: 24 }, (_, h) => (h === 14 ? 22 : 120));
+    const data = makeSampleAirQuality(values, 7);
+
+    const cleanest = findCleanestUpcomingHour(data.hourly, data.current.time, (hr) => hr >= 8);
+    assert.ok(cleanest);
+    assert.equal(cleanest.hourLabel, '14:00');
+    assert.equal(cleanest.pm2_5, 22);
+
+    const specific = findHourForecast(data.hourly, data.current.time, 14);
+    assert.ok(specific);
+    assert.equal(specific.pm2_5, 22);
+
+    const ventPlan = planBestTimeTo('ventilate_home', data.hourly, data.current.time);
+    assert.equal(ventPlan.hasFavorableWindow, true);
+    assert.ok(ventPlan.headline.includes('14:00'));
+  });
+
+  it('generates road-window, smoke-source, and purifier-placement indoor recommendations', () => {
+    const profile = createDefaultProfile();
+    profile.home.windowsFaceBusyRoad = true;
+    profile.home.hasAirPurifier = true;
+    profile.home.indoorSmokeSources = ['incense', 'candles'];
+
+    const data = makeSampleAirQuality(Array(24).fill(130), 7);
+    const interp = interpretAirQuality(data, profile);
+    const indoor = generateIndoorRescueRecommendations(data, interp, profile);
+
+    assert.ok(indoor.find((r) => r.id === 'indoor-seal-road-windows'));
+    assert.ok(indoor.find((r) => r.id === 'indoor-smoke-alternatives'));
+    assert.ok(indoor.find((r) => r.id === 'indoor-purifier-placement'));
+  });
+
+  it('assembles assistant context and handles commute, purifier, and why queries deterministically', () => {
+    const profile = createDefaultProfile();
+    const data = makeSampleAirQuality(Array(24).fill(95), 7);
+
+    const { context } = assembleAssistantContext(data, profile);
+    assert.equal(context.locationLabel, 'Delhi, India');
+    assert.equal(context.pm2_5, 95);
+    assert.ok(context.topRecommendations.length > 0);
+
+    const commuteReply = generateDeterministicFallbackReply('How about my commute?', data, profile);
+    assert.ok(commuteReply.includes('commute') || commuteReply.includes('Commute'));
+
+    const purifierReply = generateDeterministicFallbackReply("We don't have a purifier", data, profile);
+    assert.ok(purifierReply.toLowerCase().includes('purifier') || purifierReply.toLowerCase().includes('indoor'));
+
+    const whyReply = generateDeterministicFallbackReply('Why are you recommending this?', data, profile);
+    assert.ok(whyReply.includes('95'));
+  });
+
+  it('validates default profile against UserProfileSchema', () => {
+    const parsed = UserProfileSchema.safeParse(createDefaultProfile());
+    assert.equal(parsed.success, true);
   });
 });

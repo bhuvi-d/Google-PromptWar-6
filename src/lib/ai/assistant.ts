@@ -193,6 +193,81 @@ export function getConfiguredAiProvider(): 'gemini' | 'openai' | null {
   return null;
 }
 
+async function callGeminiProvider(systemPrompt: string, question: string): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: `${systemPrompt}\n\nUser question: ${question}` }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 550,
+        },
+      }),
+      signal: AbortSignal.timeout(12000),
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`Gemini API HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!text) {
+    throw new Error('Empty Gemini response');
+  }
+  return text;
+}
+
+async function callOpenAiProvider(systemPrompt: string, question: string): Promise<string> {
+  const apiKey = process.env.OPENAI_API_KEY!.trim();
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: 'gpt-4o-mini',
+      temperature: 0.3,
+      max_tokens: 550,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: question },
+      ],
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`OpenAI API HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = json.choices?.[0]?.message?.content?.trim();
+  if (!text) {
+    throw new Error('Empty OpenAI response');
+  }
+  return text;
+}
+
+/**
+ * Generates an answer grounded in live Open-Meteo data and deterministic rules.
+ * Uses Gemini or OpenAI when configured, with automatic deterministic fallback.
+ */
 export async function generateAiResponse(
   question: string,
   data: AirQualityData,
@@ -231,76 +306,12 @@ export async function generateAiResponse(
 
   try {
     if (provider === 'gemini') {
-      const apiKey = process.env.GEMINI_API_KEY!.trim();
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: `${systemPrompt}\n\nUser question: ${question}` }],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.3,
-              maxOutputTokens: 550,
-            },
-          }),
-          signal: AbortSignal.timeout(12000),
-        }
-      );
-
-      if (!res.ok) {
-        throw new Error(`Gemini API HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (!text) {
-        throw new Error('Empty Gemini response');
-      }
-      return { answer: text, mode: 'ai', provider: 'Gemini' };
+      const answer = await callGeminiProvider(systemPrompt, question);
+      return { answer, mode: 'ai', provider: 'Gemini' };
     }
-
-    // OpenAI
-    const apiKey = process.env.OPENAI_API_KEY!.trim();
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0.3,
-        max_tokens: 550,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: question },
-        ],
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
-
-    if (!res.ok) {
-      throw new Error(`OpenAI API HTTP ${res.status}`);
-    }
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = json.choices?.[0]?.message?.content?.trim();
-    if (!text) {
-      throw new Error('Empty OpenAI response');
-    }
-    return { answer: text, mode: 'ai', provider: 'OpenAI' };
+    const answer = await callOpenAiProvider(systemPrompt, question);
+    return { answer, mode: 'ai', provider: 'OpenAI' };
   } catch {
-    // Graceful fallback if upstream AI call fails
     return {
       answer: generateDeterministicFallbackReply(question, data, profile),
       mode: 'deterministic_fallback',

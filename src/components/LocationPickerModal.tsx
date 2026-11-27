@@ -83,6 +83,15 @@ export function LocationPickerModal() {
     return () => clearTimeout(timer);
   }, [query, isLocationModalOpen]);
 
+  useEffect(() => {
+    if (!isLocationModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLocationModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isLocationModalOpen, setLocationModalOpen]);
+
   if (!isLocationModalOpen) return null;
 
   const handleSelect = (loc: UserLocation) => {
@@ -124,12 +133,14 @@ export function LocationPickerModal() {
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Choose location"
+      aria-labelledby="location-modal-title"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-[#E3E8E3] shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#E3E8E3]">
+      <div className="w-full max-w-lg rounded-2xl bg-white border border-[#D4E0D7] shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#D4E0D7]">
           <div>
-            <h2 className="text-base font-semibold text-[#252B27]">Select your location</h2>
+            <h2 id="location-modal-title" className="text-base font-semibold text-[#1A2320]">
+              Select your location
+            </h2>
             <p className="text-xs text-[#535E57]">
               Currently viewing: {profile.location.name}, {profile.location.country}
             </p>
