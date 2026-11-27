@@ -161,8 +161,13 @@ export default function AskAirwisePage() {
           )}
 
           {sending && (
-            <div className="flex items-center gap-2 text-xs text-[#3D5048]">
-              <Loader2 className="w-4 h-4 animate-spin text-[#1A5C40]" />
+            <div
+              className="flex items-center gap-2 text-xs text-[#3D5048]"
+              role="status"
+              aria-live="polite"
+              aria-label="Loading Airwise response"
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-[#1A5C40]" aria-hidden="true" />
               <span>Checking forecast &amp; household context...</span>
             </div>
           )}

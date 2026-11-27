@@ -45,6 +45,18 @@ export function calculateRoutineExposureProxy(
   return { proxy: Math.round(total * 10) / 10 };
 }
 
+/**
+ * Compares two daily routines by their modeled outdoor PM2.5 exposure proxy.
+ * Both routines must have valid PM2.5 forecast data for every outdoor segment.
+ * Returns a RoutineComparisonResult with absolute/relative difference and explanation.
+ *
+ * @param originalLabel      - Human-readable label for the user's current routine
+ * @param originalSegments   - Activity segments for the original routine
+ * @param alternativeLabel   - Human-readable label for the proposed alternative
+ * @param alternativeSegments - Activity segments for the alternative routine
+ * @param hourly             - Hourly air quality forecast array from Open-Meteo
+ * @returns RoutineComparisonResult with proxies, difference, explanation, and limitations
+ */
 export function compareRoutines(
   originalLabel: string,
   originalSegments: RoutineSegment[],

@@ -67,6 +67,17 @@ function parseHour(hourLabel: string): number {
   return Number.isFinite(h) ? h : 12;
 }
 
+/**
+ * Plans the best time to perform an outdoor or home activity based on the hourly PM2.5 forecast.
+ * Returns the top-3 cleanest upcoming windows and whether a favorable window exists.
+ * When a vulnerable household member is present, thresholds are tightened by 20%.
+ *
+ * @param activity  - Activity type (walk, outdoor_exercise, ventilate_home, errands, etc.)
+ * @param hourly    - Hourly air quality forecast array from Open-Meteo
+ * @param currentTimeIso - ISO-8601 current time string used to slice the upcoming 24-hour window
+ * @param profile   - Optional user profile; if present, vulnerability adjustments are applied
+ * @returns BestTimeResult with ranked windows, headline, indoor alternative, and explanation
+ */
 export function planBestTimeTo(
   activity: BestTimeActivity,
   hourly: HourlyAirQualityPoint[],

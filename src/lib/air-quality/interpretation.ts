@@ -135,6 +135,14 @@ export function findCurrentHourIndex(hourly: HourlyAirQualityPoint[], currentTim
   return 0;
 }
 
+/**
+ * Computes a 6-hour forward PM2.5 trend from the hourly forecast.
+ * Compares the average of the current 2-hour window to the average of the next 6 hours.
+ * Returns 'improving', 'worsening', 'steady', or 'insufficient_data'.
+ *
+ * @param hourly       - Full hourly forecast array
+ * @param currentIndex - Index of the current hour in the hourly array
+ */
 export function computeForecastTrend(
   hourly: HourlyAirQualityPoint[],
   currentIndex: number
@@ -196,6 +204,15 @@ export function computeForecastTrend(
   };
 }
 
+/**
+ * Assembles a full AirQualityInterpretation from raw AirQualityData and an optional user profile.
+ * Includes dominant pollutant, AQI standard (US EPA or European), 6-hour trend, and
+ * vulnerability note when household members with health sensitivity are present.
+ *
+ * @param data    - Normalized air quality data from Open-Meteo
+ * @param profile - Optional user profile; if present, vulnerability adjustments are applied
+ * @returns AirQualityInterpretation ready for display on the Today page
+ */
 export function interpretAirQuality(
   data: AirQualityData,
   profile?: UserProfile | null

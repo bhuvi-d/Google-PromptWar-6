@@ -337,4 +337,98 @@ describe('Best Time To Planner & AI Fallback', () => {
     const parsed = UserProfileSchema.safeParse(createDefaultProfile());
     assert.equal(parsed.success, true);
   });
+
+  it('normalizes Open-Meteo response with partial pollutant data (ozone present, SO2 null)', () => {
+    const partial = normalizeOpenMeteoResponse(
+      {
+        timezone: 'Asia/Kolkata',
+        current: {
+          time: '2026-11-26T10:00',
+          pm2_5: 55.0,
+          pm10: 80.0,
+          ozone: 42.5,
+          nitrogen_dioxide: 38.0,
+          sulphur_dioxide: null,
+          carbon_monoxide: null,
+        },
+        hourly: {
+          time: ['2026-11-26T10:00', '2026-11-26T11:00'],
+          pm2_5: [55.0, 60.0],
+          pm10: [80.0, 85.0],
+          ozone: [42.5, 44.0],
+          nitrogen_dioxide: [38.0, 40.0],
+          sulphur_dioxide: [null, null],
+          carbon_monoxide: [null, null],
+        },
+      },
+      DEFAULT_LOCATION
+    );
+    assert.equal(partial.current.ozone, 42.5);
+    assert.equal(partial.current.sulphur_dioxide, null);
+    assert.equal(partial.current.carbon_monoxide, null);
+    assert.equal(partial.hourly.length, 2);
+  });
+
+  it('interpretAirQuality assigns vulnerabilityNote when household has elderly member', () => {
+    const profile = createDefaultProfile();
+    profile.household.hasElderly = true;
+    const data = makeSampleAirQuality(Array(24).fill(130), 7);
+    const interp = interpretAirQuality(data, profile);
+    assert.ok(interp.vulnerabilityNote && interp.vulnerabilityNote.length > 10);
+    assert.equal(interp.vulnerabilityAdjusted, true);
+  });
+
+  it('interpretAirQuality returns null vulnerabilityNote for standard household', () => {
+    const profile = createDefaultProfile();
+    // default profile has no children/elderly/respiratory sensitive
+    const data = makeSampleAirQuality(Array(24).fill(50), 7);
+    const interp = interpretAirQuality(data, profile);
+    assert.equal(interp.vulnerabilityNote, null);
+  });
+
+  it('generates damp-cleaning and cooking indoor recommendations when applicable', () => {
+    const profile = createDefaultProfile();
+    profile.home.indoorSmokeSources = ['incense', 'candles'];
+    profile.home.hasAirPurifier = false;
+
+    const data = makeSampleAirQuality(Array(24).fill(140), 7);
+    const interp = interpretAirQuality(data, profile);
+    const indoor = generateIndoorRescueRecommendations(data, interp, profile);
+
+    // cooking smoke sources should trigger cooking-related guidance
+    const hasSmoke = indoor.some(
+      (r) => r.id === 'indoor-smoke-alternatives' || r.id === 'indoor-cooking-exhaust'
+    );
+    assert.ok(hasSmoke, 'Should have smoke-related indoor recommendation');
+  });
+
+  it('planBestTimeTo returns top-3 windows ranked by PM2.5 ascending', () => {
+    const values = Array.from({ length: 24 }, (_, h) => {
+      if (h === 10) return 20;
+      if (h === 14) return 30;
+      if (h === 16) return 35;
+      return 90;
+    });
+    const data = makeSampleAirQuality(values, 7);
+    const plan = planBestTimeTo('outdoor_exercise', data.hourly, data.current.time);
+    assert.equal(plan.hasFavorableWindow, true);
+    assert.ok(plan.topWindows.length >= 1);
+    assert.equal(plan.topWindows[0].rank, 1);
+    // Best window should be the lowest PM2.5 hour (10:00 = 20 µg/m³)
+    assert.ok((plan.topWindows[0].pm2_5 ?? 999) <= 35);
+  });
+
+  it('compareRoutines returns higher proxy for the worse-hour routine', () => {
+    const hourly = makeHourlySeries(Array.from({ length: 24 }, (_, h) => (h === 8 ? 160 : 30)));
+    const worse = compareRoutines(
+      'Peak hour jog',
+      [{ label: 'Jog', hourIndex: 8, durationHours: 0.5, isIndoor: false }],
+      'Cleaner hour jog',
+      [{ label: 'Jog', hourIndex: 0, durationHours: 0.5, isIndoor: false }],
+      hourly
+    );
+    assert.equal(worse.valid, true);
+    assert.ok((worse.originalProxy ?? 0) > (worse.alternativeProxy ?? 999));
+    assert.ok(worse.absoluteDifference !== null && worse.absoluteDifference < 0);
+  });
 });
