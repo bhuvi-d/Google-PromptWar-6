@@ -147,8 +147,9 @@ export function RoutineSimulator({ data }: RoutineSimulatorProps) {
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-[#535E57] mb-1">Forecast hour</label>
+              <label htmlFor="orig-forecast-hour" className="block text-xs text-[#535E57] mb-1">Forecast hour</label>
               <select
+                id="orig-forecast-hour"
                 value={origHourIdx}
                 onChange={(e) => {
                   setPreset('custom');
@@ -164,8 +165,9 @@ export function RoutineSimulator({ data }: RoutineSimulatorProps) {
               </select>
             </div>
             <div>
-              <label className="block text-xs text-[#535E57] mb-1">Outdoor minutes</label>
+              <label htmlFor="orig-outdoor-minutes" className="block text-xs text-[#535E57] mb-1">Outdoor minutes</label>
               <input
+                id="orig-outdoor-minutes"
                 type="number"
                 min={0}
                 max={300}
@@ -200,8 +202,9 @@ export function RoutineSimulator({ data }: RoutineSimulatorProps) {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-[#535E57] mb-1">Forecast hour</label>
+              <label htmlFor="alt-forecast-hour" className="block text-xs text-[#535E57] mb-1">Forecast hour</label>
               <select
+                id="alt-forecast-hour"
                 value={altHourIdx}
                 disabled={altIndoor}
                 onChange={(e) => {
@@ -218,10 +221,11 @@ export function RoutineSimulator({ data }: RoutineSimulatorProps) {
               </select>
             </div>
             <div>
-              <label className="block text-xs text-[#535E57] mb-1">
+              <label htmlFor="alt-minutes" className="block text-xs text-[#535E57] mb-1">
                 {altIndoor ? 'Indoor minutes' : 'Outdoor minutes'}
               </label>
               <input
+                id="alt-minutes"
                 type="number"
                 min={0}
                 max={300}

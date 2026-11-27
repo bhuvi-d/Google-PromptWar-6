@@ -31,13 +31,22 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const location = LocationSchema.parse({
+  const locationParsed = LocationSchema.safeParse({
     name: parsed.data.name ?? 'Selected Location',
     country: parsed.data.country ?? 'Unknown',
     latitude: parsed.data.lat,
     longitude: parsed.data.lon,
     source: parsed.data.source ?? 'default',
   });
+
+  if (!locationParsed.success) {
+    return NextResponse.json(
+      { error: 'Invalid location parameters.' },
+      { status: 400 }
+    );
+  }
+
+  const location = locationParsed.data;
 
   try {
     const data = await defaultAirQualityProvider.fetchAirQuality(location);

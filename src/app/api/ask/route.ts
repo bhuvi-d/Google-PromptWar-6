@@ -4,13 +4,22 @@ import { UserProfileSchema } from '@/types/airwise';
 import { defaultAirQualityProvider } from '@/lib/air-quality/open-meteo';
 import { generateAiResponse } from '@/lib/ai/assistant';
 
-// Simple per-IP in-memory rate limiter for MVP safety
+// Simple per-IP in-memory rate limiter with periodic eviction to prevent memory leaks
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 const RATE_LIMIT_MAX = 25;
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const MAX_MAP_ENTRIES = 200;
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
+  if (rateLimitMap.size > MAX_MAP_ENTRIES) {
+    for (const [key, value] of rateLimitMap.entries()) {
+      if (now > value.resetAt) {
+        rateLimitMap.delete(key);
+      }
+    }
+  }
+
   const entry = rateLimitMap.get(ip);
   if (!entry || now > entry.resetAt) {
     rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });

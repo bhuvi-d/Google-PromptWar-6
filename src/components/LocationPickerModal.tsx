@@ -162,6 +162,7 @@ export function LocationPickerModal() {
               <input
                 type="text"
                 value={query}
+                aria-label="Search city name"
                 onChange={(e) => {
                   const next = e.target.value;
                   setQuery(next);

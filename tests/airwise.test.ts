@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_LOCATION,
   normalizeOpenMeteoResponse,
+  searchCitiesOpenMeteo,
 } from '../src/lib/air-quality/open-meteo';
 import {
   findCleanestUpcomingHour,
@@ -27,7 +28,7 @@ import {
   generateDeterministicFallbackReply,
 } from '../src/lib/ai/assistant';
 import { createDefaultProfile } from '../src/lib/profile/defaults';
-import { AirQualityData, HourlyAirQualityPoint, UserProfileSchema } from '../src/types/airwise';
+import { AirQualityData, HourlyAirQualityPoint, LocationSchema, UserProfileSchema } from '../src/types/airwise';
 
 function makeHourlySeries(pm25Values: (number | null)[]): HourlyAirQualityPoint[] {
   return pm25Values.map((pm25, i) => {
@@ -430,5 +431,60 @@ describe('Best Time To Planner & AI Fallback', () => {
     assert.equal(worse.valid, true);
     assert.ok((worse.originalProxy ?? 0) > (worse.alternativeProxy ?? 999));
     assert.ok(worse.absoluteDifference !== null && worse.absoluteDifference < 0);
+  });
+
+  it('searchCitiesOpenMeteo immediately returns empty array for queries under 2 characters', async () => {
+    const empty = await searchCitiesOpenMeteo('');
+    const single = await searchCitiesOpenMeteo('a');
+    const whitespace = await searchCitiesOpenMeteo('   ');
+    assert.deepEqual(empty, []);
+    assert.deepEqual(single, []);
+    assert.deepEqual(whitespace, []);
+  });
+
+  it('LocationSchema validates coordinate boundaries and rejects invalid ranges', () => {
+    const valid = LocationSchema.safeParse({
+      name: 'Delhi',
+      country: 'India',
+      latitude: 28.6139,
+      longitude: 77.209,
+      source: 'search',
+    });
+    assert.equal(valid.success, true);
+
+    const invalidLat = LocationSchema.safeParse({
+      name: 'North Pole Out of Bounds',
+      country: 'Nowhere',
+      latitude: 95.0,
+      longitude: 0.0,
+      source: 'search',
+    });
+    assert.equal(invalidLat.success, false);
+
+    const invalidLon = LocationSchema.safeParse({
+      name: 'Date Line Out of Bounds',
+      country: 'Nowhere',
+      latitude: 0.0,
+      longitude: 195.0,
+      source: 'search',
+    });
+    assert.equal(invalidLon.success, false);
+  });
+
+  it('calculateRoutineExposureProxy safely rejects negative durations', () => {
+    const hourly = makeHourlySeries([50, 40]);
+    const negative = calculateRoutineExposureProxy(
+      [{ label: 'Jog', hourIndex: 0, durationHours: -1, isIndoor: false }],
+      hourly
+    );
+    assert.equal(negative.proxy, null);
+    assert.ok(negative.missingReason?.includes('valid non-negative number'));
+  });
+
+  it('planBestTimeTo handles completely empty hourly arrays without throwing', () => {
+    const result = planBestTimeTo('walk', [], '2026-11-26T08:00');
+    assert.equal(result.hasFavorableWindow, false);
+    assert.equal(result.topWindows.length, 0);
+    assert.ok(result.headline.includes('unavailable'));
   });
 });
